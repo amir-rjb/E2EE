@@ -70,7 +70,7 @@ The native Android client is maintained separately at [amir-rjb/E2EE-Android](ht
 
 1. Install BlueZ and PyBluez: `sudo apt install bluez python3-bluez`.
 2. Pair the Android phone with the laptop in Bluetooth settings.
-3. From this repository folder, run `sudo python3 bluetooth_server.py`.
+3. Stop any already-running `server.py` process, then from this repository folder run `sudo python3 bluetooth_server.py`. This starts both the TCP listener and the Bluetooth listener in one process; do not start a second `server.py` alongside it.
 4. In the Android app, enter the laptop Bluetooth MAC address and choose **Connect to Linux laptop over Bluetooth**.
 5. The phone then registers in this same relay directory; private, public-room, and group messages use the Bluetooth connection.
 
