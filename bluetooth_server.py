@@ -14,6 +14,7 @@ except ImportError as exc:
         "sudo apt install bluez python3-bluez"
     ) from exc
 
+import server
 from server import handle_client
 
 SERVICE_UUID = "bb4f6c30-5b7a-4a1f-9f7d-2f4d2c10e2ee"
@@ -21,6 +22,10 @@ SERVICE_NAME = "E2EE Messenger"
 
 
 def main():
+    # Keep TCP and RFCOMM listeners in one process so both transports share
+    # connected_users, groups, and the same relay state.
+    threading.Thread(target=server.start_server, daemon=True).start()
+
     listener = bluetooth.BluetoothSocket(bluetooth.RFCOMM)
     listener.bind(("", bluetooth.PORT_ANY))
     listener.listen(5)
@@ -33,6 +38,7 @@ def main():
         profiles=[bluetooth.SERIAL_PORT_PROFILE],
     )
 
+    print("TCP relay is also starting on 0.0.0.0:5000.")
     print(f"{SERVICE_NAME} Bluetooth RFCOMM service is ready.")
     print(f"Local Bluetooth address: {bluetooth.read_local_bdaddr()}")
     print("Pair your Android phone with this laptop, then connect from the app.")
