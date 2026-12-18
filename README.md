@@ -62,5 +62,18 @@ Each sender encrypts the plaintext separately for every online group member usin
 
 This is an educational prototype, not a production messenger. Do not use it for sensitive messages or expose it directly to the public internet.
 
-## Android and Bluetooth roadmap
-The Android app is planned as a separate E2EE-Android repository. It must use a libsodium-compatible implementation of the same SealedBox format to interoperate with this Python client. Bluetooth is only a transport: messages must still be encrypted on the sender and decrypted on the recipient. Android Bluetooth and cross-device interoperability require physical-device testing and are not implemented by this Python repository update.
+## Android companion
+
+The native Android client is maintained separately at [amir-rjb/E2EE-Android](https://github.com/amir-rjb/E2EE-Android). It uses the same libsodium SealedBox format and JSON-lines relay protocol.
+
+### Connect Android to this laptop over Bluetooth (Linux)
+
+1. Install BlueZ and PyBluez: `sudo apt install bluez python3-bluez`.
+2. Pair the Android phone with the laptop in Bluetooth settings.
+3. From this repository folder, run `sudo python3 bluetooth_server.py`.
+4. In the Android app, enter the laptop Bluetooth MAC address and choose **Connect to Linux laptop over Bluetooth**.
+5. The phone then registers in this same relay directory; private, public-room, and group messages use the Bluetooth connection.
+
+The RFCOMM bridge reuses `handle_client`, so Wi-Fi and Bluetooth clients share the same relay logic. The Android app also supports Wi-Fi TCP on port 5000. Bluetooth is only a transport: the message content is still encrypted by the sending client before it reaches the relay.
+
+Physical-device testing is still required for Android Bluetooth compatibility.
