@@ -1,189 +1,222 @@
-"""
-Secure Messenger Lab - client with private and public E2EE chat.
-"""
+"""E2EE terminal client with private, public-room, and encrypted group chat."""
 import base64
 import json
+import re
 import socket
 import threading
+import uuid
 from pathlib import Path
-
 from nacl.public import PrivateKey, PublicKey, SealedBox
 
 HOST = "127.0.0.1"
 PORT = 5000
 KEY_DIR = Path("keys")
-MAX_PUBLIC_MESSAGE_LENGTH = 500
+MAX_MESSAGE_LENGTH = 500
 
 
-def load_or_create_private_key(username):
+def load_identity(username):
     KEY_DIR.mkdir(exist_ok=True)
     key_path = KEY_DIR / f"{username}_private.key"
+    id_path = KEY_DIR / f"{username}_user_id.txt"
     if key_path.exists():
-        return PrivateKey(key_path.read_bytes())
+        private = PrivateKey(key_path.read_bytes())
+    else:
+        private = PrivateKey.generate()
+        key_path.write_bytes(bytes(private))
+        print(f"[+] Created private key: {key_path}")
+    if id_path.exists():
+        user_id = id_path.read_text(encoding="ascii").strip()
+    else:
+        user_id = str(uuid.uuid4())
+        id_path.write_text(user_id, encoding="ascii")
+        print(f"[+] Created your stable local ID: {user_id}")
+    return private, user_id
 
-    private_key = PrivateKey.generate()
-    key_path.write_bytes(bytes(private_key))
-    print(f"[+] Created private key: {key_path}")
-    print("[!] Keep this file secret. Do not upload your keys folder to GitHub.")
-    return private_key
 
-
-def send_json(client_socket, message, send_lock):
-    data = json.dumps(message).encode("utf-8") + b"\n"
+def send_json(sock, message, send_lock):
     with send_lock:
-        client_socket.sendall(data)
+        sock.sendall(json.dumps(message).encode("utf-8") + b"\n")
 
 
-def listen_for_messages(reader, private_key, user_directory, directory_lock):
-    sealed_box = SealedBox(private_key)
+def decrypt(ciphertext, private):
+    raw = base64.b64decode(ciphertext, validate=True)
+    return SealedBox(private).decrypt(raw).decode("utf-8")
 
+
+def encrypt_for_users(plaintext, users):
+    packages = {}
+    for uid, info in users.items():
+        key = PublicKey(base64.b64decode(info["public_key"], validate=True))
+        encrypted = SealedBox(key).encrypt(plaintext.encode("utf-8"))
+        packages[uid] = base64.b64encode(encrypted).decode("ascii")
+    return packages
+
+
+def listen(reader, private, users, groups, state_lock):
     for line in reader:
         if not line.strip():
             continue
         try:
-            message = json.loads(line)
+            msg = json.loads(line)
         except json.JSONDecodeError:
-            print("\n[!] Invalid JSON received from server.")
+            print("\n[!] Invalid JSON from server.")
             continue
-
-        message_type = message.get("type")
-        if message_type == "INFO":
-            print(f"\n[server] {message.get('message', '')}")
-        elif message_type == "ERROR":
-            print(f"\n[error] {message.get('message', '')}")
-        elif message_type == "USER_LIST":
-            users = message.get("users", {})
-            with directory_lock:
-                user_directory.clear()
-                user_directory.update(users)
-            print("\n[server] Online users: " + ", ".join(users.keys()))
-        elif message_type in ("MESSAGE", "PUBLIC_MESSAGE"):
-            sender = message.get("sender", "unknown")
+        kind = msg.get("type")
+        if kind in ("INFO", "ERROR"):
+            print(f"\n[{kind.lower()}] {msg.get('message', '')}")
+        elif kind == "YOUR_ID":
+            print(f"\n[Your ID] {msg.get('user_id')}")
+        elif kind == "USER_LIST":
+            with state_lock:
+                users.clear()
+                users.update(msg.get("users", {}))
+            print("\n[Online users]")
+            for uid, info in msg.get("users", {}).items():
+                print(f"  @{uid}  {info.get('username', '?')}")
+        elif kind == "GROUP_CREATED":
+            group = msg.get("group", {})
+            with state_lock:
+                groups[group.get("group_id")] = group
+            print(f"\n[Group] {group.get('name')} — {group.get('group_id')}")
+        elif kind == "GROUP_LIST":
+            with state_lock:
+                groups.clear()
+                for group in msg.get("groups", []):
+                    groups[group["group_id"]] = group
+            print("\n[Your groups]")
+            for gid, group in groups.items():
+                print(f"  {gid} — {group.get('name')} ({len(group.get('members', []))} members)")
+        elif kind in ("MESSAGE", "PUBLIC_MESSAGE", "GROUP_MESSAGE"):
+            sender = msg.get("sender", "unknown")
             try:
-                ciphertext = base64.b64decode(message["ciphertext"], validate=True)
-                plaintext = sealed_box.decrypt(ciphertext).decode("utf-8")
-                if message_type == "PUBLIC_MESSAGE":
+                plaintext = decrypt(msg["ciphertext"], private)
+                if kind == "GROUP_MESSAGE":
+                    print(f"\n[GROUP {msg.get('group_name', msg.get('group_id'))}] {sender}: {plaintext}")
+                elif kind == "PUBLIC_MESSAGE":
                     print(f"\n[PUBLIC] {sender}: {plaintext}")
                 else:
                     print(f"\n[PRIVATE] {sender}: {plaintext}")
             except Exception:
                 print(f"\n[!] Could not decrypt message from {sender}.")
         else:
-            print(f"\n[server] Unknown event: {message_type}")
-
-
-def encrypt_for_online_users(plaintext, user_directory):
-    """Encrypt separately for each online user's public key, including our own."""
-    encrypted_for = {}
-    for username, public_key_text in user_directory.items():
-        public_key_bytes = base64.b64decode(public_key_text, validate=True)
-        public_key = PublicKey(public_key_bytes)
-        ciphertext = SealedBox(public_key).encrypt(plaintext.encode("utf-8"))
-        encrypted_for[username] = base64.b64encode(ciphertext).decode("ascii")
-    return encrypted_for
+            print(f"\n[server] Unknown event: {kind}")
 
 
 def main():
-    username = input("Choose a username: ").strip()
-    if not username or len(username) > 32:
-        print("Username must contain 1 to 32 characters.")
+    username = input("Choose username (letters, numbers, . _ -): ").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", username):
+        print("Username must be 1-32 safe characters.")
         return
-
-    private_key = load_or_create_private_key(username)
-    public_key_text = base64.b64encode(bytes(private_key.public_key)).decode("ascii")
-
-    client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    send_lock = threading.Lock()
-    directory_lock = threading.Lock()
-    user_directory = {}
-
+    private, user_id = load_identity(username)
+    public_key = base64.b64encode(bytes(private.public_key)).decode("ascii")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    send_lock, state_lock = threading.Lock(), threading.Lock()
+    users, groups = {}, {}
     try:
-        client_socket.connect((HOST, PORT))
-        reader = client_socket.makefile("r", encoding="utf-8")
-        send_json(client_socket, {
-            "type": "REGISTER",
-            "username": username,
-            "public_key": public_key_text
-        }, send_lock)
-
-        listener = threading.Thread(
-            target=listen_for_messages,
-            args=(reader, private_key, user_directory, directory_lock),
-            daemon=True
-        )
-        listener.start()
-
+        sock.connect((HOST, PORT))
+        reader = sock.makefile("r", encoding="utf-8")
+        send_json(sock, {"type": "REGISTER", "username": username,
+                         "user_id": user_id, "public_key": public_key}, send_lock)
+        threading.Thread(target=listen, args=(reader, private, users, groups, state_lock),
+                         daemon=True).start()
         print("\nCommands:")
-        print("  /users                 Show online users")
-        print("  /msg USER MESSAGE      Send a private encrypted message")
-        print("  /public MESSAGE        Send an E2EE public-room message")
-        print("  /quit                  Exit")
-
+        print("  /id")
+        print("  /users")
+        print("  /msg USER_ID MESSAGE")
+        print("  /public MESSAGE")
+        print("  /group-create NAME @ID1,@ID2")
+        print("  /groups")
+        print("  /group-send GROUP_ID MESSAGE")
+        print("  /quit")
         while True:
             command = input("> ").strip()
             if command == "/quit":
                 break
-
-            if command == "/users":
-                send_json(client_socket, {"type": "LIST"}, send_lock)
+            if command == "/id":
+                print(f"Your ID: {user_id}")
                 continue
-
+            if command == "/users":
+                send_json(sock, {"type": "LIST"}, send_lock)
+                continue
+            if command == "/groups":
+                send_json(sock, {"type": "GROUP_LIST"}, send_lock)
+                continue
             if command.startswith("/msg "):
                 parts = command.split(" ", 2)
                 if len(parts) != 3 or not parts[2]:
-                    print("Usage: /msg USER MESSAGE")
+                    print("Usage: /msg USER_ID MESSAGE")
                     continue
-                recipient, plaintext = parts[1], parts[2]
-                with directory_lock:
-                    recipient_key_text = user_directory.get(recipient)
-                if recipient_key_text is None:
-                    print(f"{recipient} is not in the current online-user list.")
+                uid, plaintext = parts[1].lstrip("@"), parts[2]
+                with state_lock:
+                    recipient = users.get(uid)
+                if not recipient:
+                    print("ID not online. Run /users.")
                     continue
                 try:
-                    recipient_key = PublicKey(base64.b64decode(recipient_key_text, validate=True))
-                    ciphertext = SealedBox(recipient_key).encrypt(plaintext.encode("utf-8"))
-                    send_json(client_socket, {
-                        "type": "SEND",
-                        "recipient": recipient,
-                        "ciphertext": base64.b64encode(ciphertext).decode("ascii")
-                    }, send_lock)
+                    key = PublicKey(base64.b64decode(recipient["public_key"], validate=True))
+                    cipher = SealedBox(key).encrypt(plaintext.encode("utf-8"))
+                    send_json(sock, {"type": "SEND", "recipient_id": uid,
+                                     "ciphertext": base64.b64encode(cipher).decode("ascii")}, send_lock)
                 except Exception as error:
-                    print(f"Could not prepare private message: {error}")
+                    print(f"Could not encrypt: {error}")
                 continue
-
             if command.startswith("/public "):
                 plaintext = command[len("/public "):].strip()
-                if not plaintext:
-                    print("Public message cannot be empty.")
+                if not plaintext or len(plaintext) > MAX_MESSAGE_LENGTH:
+                    print(f"Message must contain 1-{MAX_MESSAGE_LENGTH} characters.")
                     continue
-                if len(plaintext) > MAX_PUBLIC_MESSAGE_LENGTH:
-                    print(f"Public message must be at most {MAX_PUBLIC_MESSAGE_LENGTH} characters.")
-                    continue
-
-                with directory_lock:
-                    directory_snapshot = dict(user_directory)
-                if not directory_snapshot:
-                    print("No online-user directory yet. Try /users.")
+                with state_lock:
+                    snapshot = dict(users)
+                if not snapshot:
+                    print("No online users. Run /users.")
                     continue
                 try:
-                    encrypted_for = encrypt_for_online_users(plaintext, directory_snapshot)
-                    send_json(client_socket, {
-                        "type": "PUBLIC_SEND",
-                        "encrypted_for": encrypted_for,
-                        "message_length": len(plaintext)
-                    }, send_lock)
+                    send_json(sock, {"type": "PUBLIC_SEND",
+                        "encrypted_for": encrypt_for_users(plaintext, snapshot),
+                        "message_length": len(plaintext)}, send_lock)
                 except Exception as error:
-                    print(f"Could not encrypt public message: {error}")
+                    print(f"Could not encrypt: {error}")
                 continue
-
-            print("Unknown command. Use /users, /msg, /public, or /quit.")
-
+            if command.startswith("/group-create "):
+                parts = command.split(" ", 2)
+                if len(parts) != 3 or not parts[2]:
+                    print("Usage: /group-create NAME @ID1,@ID2")
+                    continue
+                ids = [x.strip().lstrip("@") for x in parts[2].split(",") if x.strip()]
+                send_json(sock, {"type": "GROUP_CREATE", "name": parts[1], "member_ids": ids}, send_lock)
+                continue
+            if command.startswith("/group-send "):
+                parts = command.split(" ", 2)
+                if len(parts) != 3 or not parts[2]:
+                    print("Usage: /group-send GROUP_ID MESSAGE")
+                    continue
+                gid, plaintext = parts[1], parts[2]
+                with state_lock:
+                    group = groups.get(gid)
+                    snapshot = {uid: users[uid] for uid in group.get("members", []) if uid in users} if group else {}
+                if not group:
+                    print("Group not found. Run /groups.")
+                    continue
+                if not snapshot:
+                    print("No group members online.")
+                    continue
+                if len(plaintext) > MAX_MESSAGE_LENGTH:
+                    print(f"Message must be at most {MAX_MESSAGE_LENGTH} characters.")
+                    continue
+                try:
+                    send_json(sock, {"type": "GROUP_SEND", "group_id": gid,
+                        "encrypted_for": encrypt_for_users(plaintext, snapshot),
+                        "message_length": len(plaintext)}, send_lock)
+                except Exception as error:
+                    print(f"Could not encrypt: {error}")
+                continue
+            print("Unknown command. Use /id, /users, /groups, or /quit.")
     except ConnectionRefusedError:
         print("[!] Could not connect. Is server.py running?")
     except OSError as error:
         print(f"[!] Network error: {error}")
     finally:
-        client_socket.close()
+        sock.close()
         print("Disconnected.")
 
 

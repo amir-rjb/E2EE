@@ -1,60 +1,66 @@
-# Secure Messenger Lab — Public E2EE Chat
+# E2EE — Secure Messenger Learning Project
 
-Educational Python TCP messenger using PyNaCl `SealedBox`.
+Python TCP messenger using PyNaCl SealedBox. The relay forwards ciphertext and does not decrypt message content.
 
 ## Features
-- Private E2EE messages: sender encrypts for the recipient's public key.
-- Public-room E2EE messages: client encrypts the same plaintext separately for every online user's public key. The relay forwards only the ciphertext intended for each recipient.
-- Server-side public-chat rate limit: 5 messages per 10 seconds per connected username.
-- Public message maximum: 500 characters.
-- Duplicate active usernames are rejected.
+- Stable local user ID (UUID), saved with the user's private key.
+- Private E2EE messages addressed by user ID.
+- Encrypted public-room messages, encrypted separately for each online user.
+- Create groups by selecting online user IDs.
+- Encrypted group messages, separately encrypted for each online group member.
+- Rate limit: 5 public/group messages per 10 seconds per connected username.
+- Message length limit: 500 characters.
 
 ## Install
 ```bash
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux/macOS:
-source .venv/bin/activate
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
 ## Run
-Terminal 1:
+Start the relay:
 ```bash
 python server.py
 ```
-Terminal 2 and 3 (one per user):
+Then run one client per user:
 ```bash
 python client.py
 ```
 
-Commands:
-- `/users`
-- `/msg USERNAME private message`
-- `/public message for everyone`
-- `/quit`
+For another computer on your LAN, change HOST in client.py to the laptop's LAN IP. The server binds to 0.0.0.0 (all IPv4 interfaces), so restrict access with your firewall and do not expose it directly to the internet.
 
-## Public E2EE flow
-1. Each client obtains the current online users' public keys from the server.
-2. The sender encrypts the public message locally once per online recipient, including itself.
-3. The client sends a map of recipient -> ciphertext to the server.
-4. The server forwards each recipient only their own ciphertext.
-5. Each client decrypts locally using its private key.
+## Commands
+| Command | Purpose |
+|---|---|
+| /id | Show your stable user ID |
+| /users | List online users and IDs |
+| /msg USER_ID MESSAGE | Send a private encrypted message |
+| /public MESSAGE | Send an encrypted public-room message |
+| /group-create NAME @ID1,@ID2 | Create a group; you are added automatically |
+| /groups | List your groups |
+| /group-send GROUP_ID MESSAGE | Send an encrypted group message |
+| /quit | Disconnect |
 
-The plaintext is never sent to the server. The server sees usernames, public keys, ciphertext, message lengths, timing, and delivery metadata.
+Example:
+1. Each person starts client.py.
+2. Run /users and copy the other members' IDs.
+3. Create a group: /group-create study @FRIEND_ID.
+4. Run /groups to see the group ID.
+5. Send: /group-send GROUP_ID hello everyone.
 
-## Rate limit
-The server allows at most 5 public messages in a rolling 10-second window per connected username. This is a server-side limit, not just a client-side UI check.
+## Group encryption
+Each sender encrypts the plaintext separately for every online group member using that member's public key. The relay receives a map of user ID to ciphertext and forwards each member only their own ciphertext. This is per-recipient encryption, not a shared group-key protocol.
 
-## Important security limitations
-This is a learning prototype, not a production messenger:
-- The server does not authenticate users or verify that a public key belongs to a username.
-- Sender names are not cryptographically signed; a malicious client can spoof them.
-- The public-key directory is not authenticated, so a malicious server could substitute keys.
-- `SealedBox` provides recipient confidentiality but not sender authentication.
-- No forward secrecy, replay protection, TLS, persistence, or offline delivery.
-- The server can omit recipients or selectively drop messages.
-- The public room includes users who are online when the sender's directory snapshot is taken. A user joining later cannot decrypt old messages.
+## Current limitations
+- The UUID and private key are local files in keys/. Back up this directory securely to retain the identity.
+- Connected users and groups are held in memory. Groups disappear when the server restarts, and all members must be online at group creation.
+- There is no account authentication or proof that a public key belongs to a claimed ID. A client can impersonate an ID when that ID is not already connected.
+- No invitations, roles, member removal, offline delivery, persistent group storage, or message history.
+- SealedBox provides recipient confidentiality, not sender authentication. There are no signatures, forward secrecy, replay protection, authenticated public-key directory, or TLS.
+- The relay can see IDs, usernames, public keys, ciphertext sizes, timing, and online state.
 
-Do not use this prototype for sensitive messages or expose it directly to the public internet.
+This is an educational prototype, not a production messenger. Do not use it for sensitive messages or expose it directly to the public internet.
+
+## Android and Bluetooth roadmap
+The Android app is planned as a separate E2EE-Android repository. It must use a libsodium-compatible implementation of the same SealedBox format to interoperate with this Python client. Bluetooth is only a transport: messages must still be encrypted on the sender and decrypted on the recipient. Android Bluetooth and cross-device interoperability require physical-device testing and are not implemented by this Python repository update.
